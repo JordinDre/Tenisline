@@ -709,6 +709,8 @@ class VentaResource extends Resource implements HasShieldPermissions
                             ImageEntry::make('foto_evidencia_oferta20')
                                 ->label('Foto')
                                 ->disk(config('filesystems.disks.s3.driver'))
+                                // URL firmada (5 min): se ve aunque el archivo en S3 haya quedado privado.
+                                ->visibility('private')
                                 ->height(400),
                             TextEntry::make('foto_evidencia_capturada_en')
                                 ->label('Fecha y hora de la foto')
@@ -1577,7 +1579,8 @@ class VentaResource extends Resource implements HasShieldPermissions
             $y += $alturaLinea;
         }
 
-        $disco->put($record->foto_evidencia_oferta20, (string) $imagen->encode());
+        // 'public': al sobrescribir sin visibilidad, S3 deja el archivo privado y la foto no carga.
+        $disco->put($record->foto_evidencia_oferta20, (string) $imagen->encode(), 'public');
     }
 
     protected static function opcionesGuatex($direccionId): array
