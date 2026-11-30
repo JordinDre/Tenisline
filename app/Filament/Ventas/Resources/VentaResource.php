@@ -675,8 +675,8 @@ class VentaResource extends Resource implements HasShieldPermissions
 
                             if (! $ruta) {
                                 Notification::make()
-                                    ->title('Foto no válida')
-                                    ->body('Vuelve a tomar la foto con la cámara.')
+                                    ->title('No se pudo guardar la foto')
+                                    ->body('Vuelve a tomar la foto con la cámara. Si sigue fallando, avisa a soporte.')
                                     ->danger()
                                     ->send();
 
@@ -1528,7 +1528,11 @@ class VentaResource extends Resource implements HasShieldPermissions
         $ruta = trim((string) config('filesystems.upload_directory'), '/').'/'.Str::uuid().'.jpg';
         $ruta = ltrim($ruta, '/');
 
-        Storage::disk(config('filesystems.disks.s3.driver'))->put($ruta, $binario, 'public');
+        // Sin 'public': el bucket no permite ACL y S3 rechaza el archivo (sin lanzar error).
+        // La foto se muestra con URL firmada, así que no necesita ser pública.
+        if (! Storage::disk(config('filesystems.disks.s3.driver'))->put($ruta, $binario)) {
+            return null;
+        }
 
         return $ruta;
     }
@@ -1579,8 +1583,8 @@ class VentaResource extends Resource implements HasShieldPermissions
             $y += $alturaLinea;
         }
 
-        // 'public': al sobrescribir sin visibilidad, S3 deja el archivo privado y la foto no carga.
-        $disco->put($record->foto_evidencia_oferta20, (string) $imagen->encode(), 'public');
+        // Sin 'public': el bucket no permite ACL y S3 rechazaría el archivo (sin lanzar error).
+        $disco->put($record->foto_evidencia_oferta20, (string) $imagen->encode());
     }
 
     protected static function opcionesGuatex($direccionId): array
