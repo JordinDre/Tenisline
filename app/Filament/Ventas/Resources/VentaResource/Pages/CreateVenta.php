@@ -64,9 +64,71 @@ class CreateVenta extends CreateRecord
         return (float) $producto->precio_venta;
     }
 
-    protected function calcularPrecioLiquidacion(Producto $producto): float
+    /**
+     * Producto en la promo por pares: tiene % de 1 par (precio_liquidacion) y % desde 2 pares
+     * (precio_segundo_par). El vendedor la activa con el switch de cada tenis.
+     */
+    protected function esPromoPares(?Producto $producto): bool
     {
-        $porcentaje = (float) ($producto->precio_liquidacion ?? 0);
+        return $producto
+            && (float) ($producto->precio_liquidacion ?? 0) > 0
+            && (float) ($producto->precio_segundo_par ?? 0) > 0;
+    }
+
+    /**
+     * Recalcula el precio de todas las líneas según cuántos pares de la promo lleva la venta:
+     * 1 par → % de liquidación; 2 o más → cada par con su % de segundo par.
+     * $ruta: '' desde el repeater, '../../' desde un campo de la línea.
+     */
+    protected function aplicarPromoPares(Get $get, Set $set, string $ruta = ''): void
+    {
+        $detalles = $this->recalcularPreciosDetalles($get($ruta.'detalles') ?? []);
+
+        $total = collect($detalles)->sum(fn ($d) => round((float) ($d['precio'] ?? 0) * (float) ($d['cantidad'] ?? 0), 2));
+
+        $set($ruta.'detalles', $detalles);
+        $set($ruta.'subtotal', round($total, 2));
+        $set($ruta.'total', round($total, 2));
+    }
+
+    /**
+     * Precio correcto de cada línea. Solo cuentan como pares de la promo las líneas con el
+     * switch encendido: si quitan pares y queda 1, regresa al % de 1 par.
+     */
+    protected function recalcularPreciosDetalles(array $detalles): array
+    {
+        $productos = Producto::whereIn('id', collect($detalles)->pluck('producto_id')->filter()->unique())
+            ->get()
+            ->keyBy('id');
+
+        $paresPromo = (int) collect($detalles)
+            ->filter(fn ($d) => ($d['aplica_liquidacion'] ?? false) && $this->esPromoPares($productos->get($d['producto_id'] ?? 0)))
+            ->sum(fn ($d) => (int) ($d['cantidad'] ?? 0));
+
+        foreach ($detalles as $key => $detalle) {
+            $producto = $productos->get($detalle['producto_id'] ?? 0);
+            $cantidad = (float) ($detalle['cantidad'] ?? 0);
+
+            if ($producto) {
+                $precio = match (true) {
+                    (bool) ($detalle['oferta_cliente_20'] ?? false) => $this->calcularPrecioApertura20($producto),
+                    (bool) ($detalle['aplica_liquidacion'] ?? false) => $this->calcularPrecioLiquidacion($producto, $paresPromo),
+                    default => (float) $producto->precio_venta,
+                };
+
+                $detalles[$key]['precio'] = $precio;
+                $detalles[$key]['subtotal'] = round($precio * $cantidad, 2);
+            }
+        }
+
+        return $detalles;
+    }
+
+    protected function calcularPrecioLiquidacion(Producto $producto, int $paresPromo = 1): float
+    {
+        $porcentaje = ($paresPromo >= 2 && $this->esPromoPares($producto))
+            ? (float) $producto->precio_segundo_par
+            : (float) ($producto->precio_liquidacion ?? 0);
         $precioVenta = (float) ($producto->precio_venta ?? 0);
 
         if ($porcentaje <= 0.0 || $porcentaje >= 100.0 || $precioVenta <= 0.0) {
@@ -516,7 +578,7 @@ class CreateVenta extends CreateRecord
                                                     $set('precio', $precio);
                                                     $set('precio_base', $precio);
                                                     $set('subtotal', round($precio * $cantidad, 2));
-                                                    $this->updateOrderTotals($get, $set);
+                                                    $this->aplicarPromoPares($get, $set, '../../');
                                                 })
                                                 ->required(),
                                             Hidden::make('tipo_precio')
@@ -524,6 +586,13 @@ class CreateVenta extends CreateRecord
                                                 ->dehydrated(false),
                                             Toggle::make('aplica_liquidacion')
                                                 ->label('Aplicar precio de liquidación')
+                                                ->helperText(function (Get $get): ?string {
+                                                    $producto = Producto::find($get('producto_id'));
+
+                                                    return $this->esPromoPares($producto)
+                                                        ? 'Promo: '.(float) $producto->precio_liquidacion.'% 1 par · '.(float) $producto->precio_segundo_par.'% desde 2 pares'
+                                                        : null;
+                                                })
                                                 ->inline(false)
                                                 ->dehydrated(false)
                                                 ->live()
@@ -538,13 +607,7 @@ class CreateVenta extends CreateRecord
                                                         $set('oferta_cliente_20', false);
                                                     }
 
-                                                    $cantidad = (int) ($get('cantidad') ?? 1);
-                                                    $tipoPrecio = $state ? 'liquidacion' : 'normal';
-                                                    $precioFinal = $this->calcularPrecioDetalle((int) $productoId, $tipoPrecio, $cantidad, false);
-
-                                                    $set('precio', $precioFinal);
-                                                    $set('subtotal', round($precioFinal * $cantidad, 2));
-                                                    $this->updateOrderTotals($get, $set);
+                                                    $this->aplicarPromoPares($get, $set, '../../');
                                                 })
                                                 ->columnSpan(['default' => 4, 'md' => 6, 'lg' => 1, 'xl' => 6]),
                                             Toggle::make('oferta_cliente_20')
@@ -575,13 +638,7 @@ class CreateVenta extends CreateRecord
                                                         $set('aplica_liquidacion', false);
                                                     }
 
-                                                    $cantidad = (int) ($get('cantidad') ?? 1);
-                                                    $tipoPrecio = $state ? 'apertura_20' : 'normal';
-                                                    $precioFinal = $this->calcularPrecioDetalle((int) $productoId, $tipoPrecio, $cantidad, false);
-
-                                                    $set('precio', $precioFinal);
-                                                    $set('subtotal', round($precioFinal * $cantidad, 2));
-                                                    $this->updateOrderTotals($get, $set);
+                                                    $this->aplicarPromoPares($get, $set, '../../');
                                                 })
                                                 ->columnSpan(['default' => 4, 'md' => 6, 'lg' => 1, 'xl' => 6]),
                                             TextInput::make('cantidad')
@@ -620,16 +677,7 @@ class CreateVenta extends CreateRecord
                                                         return;
                                                     }
 
-                                                    $tipoPrecio = match (true) {
-                                                        (bool) $get('oferta_cliente_20') => 'apertura_20',
-                                                        (bool) $get('aplica_liquidacion') => 'liquidacion',
-                                                        default => 'normal',
-                                                    };
-                                                    $precioFinal = $this->calcularPrecioDetalle((int) $productoId, $tipoPrecio, (int) $state, false);
-
-                                                    $set('precio', $precioFinal);
-                                                    $set('subtotal', round($precioFinal * $state, 2));
-                                                    $this->updateOrderTotals($get, $set);
+                                                    $this->aplicarPromoPares($get, $set, '../../');
                                                 })
                                                 ->columnSpan(['default' => 2, 'md' => 3, 'lg' => 4, 'xl' => 2])
                                                 ->required(),
@@ -662,7 +710,8 @@ class CreateVenta extends CreateRecord
                                         ->reactive()
                                         ->visible(fn (Get $get): bool => ! empty($get('bodega_id')))
                                         ->afterStateUpdated(function (Get $get, Set $set) {
-                                            $this->updateOrderTotals($get, $set);
+                                            // Al quitar o agregar líneas se recalcula la promo por pares.
+                                            $this->aplicarPromoPares($get, $set);
 
                                             $productos = $get('detalles') ?? [];
                                             $totalGeneral = collect($productos)->sum(fn($p) => (float) ($p['cantidad'] ?? 0) * (float) ($p['precio'] ?? 0));
@@ -988,6 +1037,25 @@ class CreateVenta extends CreateRecord
                         'facturar_cf' => 'El cliente tiene un NIT registrado, no puede facturarse como Consumidor Final (CF).',
                     ]);
                 }
+            }
+
+            // Los precios deben ser los que corresponden (promo por pares, liquidación, apertura):
+            // evita guardar un % de 2 pares cuando ya solo queda 1.
+            $detallesVenta = $this->data['detalles'] ?? [];
+            $totalEsperado = 0.0;
+            foreach ($this->recalcularPreciosDetalles($detallesVenta) as $key => $esperado) {
+                if (round((float) ($detallesVenta[$key]['precio'] ?? 0), 2) !== round((float) ($esperado['precio'] ?? 0), 2)) {
+                    throw ValidationException::withMessages([
+                        'detalles' => 'El precio de un producto no corresponde al descuento aplicado. Vuelva a activar el switch de descuento o quite y agregue el producto.',
+                    ]);
+                }
+                $totalEsperado += round((float) ($esperado['precio'] ?? 0) * (float) ($esperado['cantidad'] ?? 0), 2);
+            }
+
+            if (round((float) $totalVenta, 2) !== round($totalEsperado, 2)) {
+                throw ValidationException::withMessages([
+                    'total' => 'El total de la venta (Q'.number_format((float) $totalVenta, 2).') no coincide con la suma de los productos (Q'.number_format($totalEsperado, 2).').',
+                ]);
             }
 
             // El descuento de apertura 20% solo puede aplicarse a clientes con el rol cliente_apertura
