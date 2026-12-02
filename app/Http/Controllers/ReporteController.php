@@ -344,6 +344,7 @@ class ReporteController extends Controller
             p.codigo,
             p.descripcion,
             m.marca AS marca,
+            p.genero,
             p.precio_venta,
             p.precio_costo,
             p.precio_liquidacion,
@@ -363,7 +364,7 @@ class ReporteController extends Controller
         LEFT JOIN inventarios i ON i.producto_id = p.id
         LEFT JOIN marcas m ON m.id = p.marca_id
         GROUP BY
-            p.id, p.codigo, p.descripcion, m.marca,
+            p.id, p.codigo, p.descripcion, m.marca, p.genero,
             p.precio_venta, p.precio_costo, p.precio_liquidacion,
             p.precio_segundo_par, p.precio_oferta
         ORDER BY p.id;
